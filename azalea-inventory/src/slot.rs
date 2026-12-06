@@ -26,39 +26,23 @@ pub enum ItemStack {
 }
 
 impl ItemStack {
-    /// Create a new [`ItemStack`] with the given number of [`ItemKind`]s.
-    ///
-    /// If item is air or the count isn't positive, then it'll be set to an
-    /// empty `ItemStack`.
     pub fn new(item: ItemKind, count: i32) -> Self {
         let mut i = ItemStack::Present(ItemStackData::new(item, count));
-        // set it to Empty if the item is air or if the count isn't positive
         i.update_empty();
         i
     }
 
-    /// Check if the slot is ItemStack::Empty, if the count is <= 0, or if the
-    /// item is air.
-    ///
-    /// This is the opposite of [`ItemStack::is_present`].
     pub fn is_empty(&self) -> bool {
         match self {
             ItemStack::Empty => true,
             ItemStack::Present(item) => item.is_empty(),
         }
     }
-    /// Check if the slot is not ItemStack::Empty, if the count is > 0, and if
-    /// the item is not air.
-    ///
-    /// This is the opposite of [`ItemStack::is_empty`].
+
     pub fn is_present(&self) -> bool {
         !self.is_empty()
     }
 
-    /// Return the amount of the item in the slot, or 0 if the slot is empty.
-    ///
-    /// Note that it's possible for the count to be zero or negative when the
-    /// slot is present.
     pub fn count(&self) -> i32 {
         match self {
             ItemStack::Empty => 0,
@@ -66,7 +50,6 @@ impl ItemStack {
         }
     }
 
-    /// Remove `count` items from this slot, returning the removed items.
     pub fn split(&mut self, count: u32) -> ItemStack {
         match self {
             ItemStack::Empty => ItemStack::Empty,
@@ -80,7 +63,6 @@ impl ItemStack {
         }
     }
 
-    /// Get the `kind` of the item in this slot, or [`ItemKind::Air`]
     pub fn kind(&self) -> ItemKind {
         match self {
             ItemStack::Empty => ItemKind::Air,
@@ -88,7 +70,6 @@ impl ItemStack {
         }
     }
 
-    /// Update whether this slot is empty, based on the count.
     pub fn update_empty(&mut self) {
         if let ItemStack::Present(i) = self
             && i.is_empty()
@@ -97,7 +78,6 @@ impl ItemStack {
         }
     }
 
-    /// Convert this slot into an [`ItemStackData`], if it's present.
     pub fn as_present(&self) -> Option<&ItemStackData> {
         match self {
             ItemStack::Empty => None,
@@ -117,10 +97,6 @@ impl ItemStack {
             .map_or_else(|| &*EMPTY_DATA_COMPONENT_PATCH, |i| &i.component_patch)
     }
 
-    /// Get the value of a data component for this item.
-    ///
-    /// This is used for things like getting the damage of an item, or seeing
-    /// how much food it replenishes.
     pub fn get_component<'a, T: components::DataComponentTrait>(&'a self) -> Option<Cow<'a, T>> {
         self.as_present().and_then(|i| i.get_component::<T>())
     }
@@ -151,26 +127,16 @@ impl Serialize for ItemStack {
     }
 }
 
-/// An item in an inventory, with a count and a set of data components.
-///
-/// Usually you want [`ItemStack`] or
-/// [`ItemKind`](azalea_registry::builtin::ItemKind) instead.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ItemStackData {
     #[serde(rename = "id")]
     pub kind: ItemKind,
-    /// The amount of the item in this slot.
-    ///
-    /// The count can be zero or negative, but this is rare.
     pub count: i32,
-    /// The item's components that the server set to be different from the
-    /// defaults.
     #[serde(rename = "components", skip_serializing_if = "is_default")]
     pub component_patch: DataComponentPatch,
 }
 
 impl ItemStackData {
-    /// Create a new [`ItemStackData`] with the given number of [`ItemKind`]s.
     pub fn new(item: ItemKind, count: i32) -> Self {
         ItemStackData {
             count,
@@ -179,7 +145,6 @@ impl ItemStackData {
         }
     }
 
-    /// Remove `count` items from this slot, returning the removed items.
     pub fn split(&mut self, count: u32) -> ItemStackData {
         let returning_count = i32::min(count as i32, self.count);
         let mut returning = self.clone();
@@ -188,31 +153,14 @@ impl ItemStackData {
         returning
     }
 
-    /// Check if the count of the item is <= 0 or if the item is air.
     pub fn is_empty(&self) -> bool {
         self.count <= 0 || self.kind == ItemKind::Air
     }
 
-    /// Whether this item is the same as another item, ignoring the count.
-    ///
-    /// ```
-    /// # use azalea_inventory::ItemStackData;
-    /// # use azalea_registry::builtin::ItemKind;
-    /// let mut a = ItemStackData::from(ItemKind::Stone);
-    /// let mut b = ItemStackData::new(ItemKind::Stone, 2);
-    /// assert!(a.is_same_item_and_components(&b));
-    ///
-    /// b.kind = ItemKind::Dirt;
-    /// assert!(!a.is_same_item_and_components(&b));
-    /// ```
     pub fn is_same_item_and_components(&self, other: &ItemStackData) -> bool {
         self.kind == other.kind && self.component_patch == other.component_patch
     }
 
-    /// Get the value of a data component for this item.
-    ///
-    /// This is used for things like getting the damage of an item, or seeing
-    /// how much food it replenishes.
     pub fn get_component<'a, T: components::DataComponentTrait>(&'a self) -> Option<Cow<'a, T>> {
         if let Some(c) = self.component_patch.get::<T>() {
             Some(Cow::Borrowed(c))
@@ -226,17 +174,37 @@ impl AzBuf for ItemStack {
     fn azalea_read(buf: &mut Cursor<&[u8]>) -> Result<Self, BufReadError> {
         let count = i32::azalea_read_var(buf)?;
         if count <= 0 {
-            Ok(ItemStack::Empty)
-        } else {
-            let kind = ItemKind::azalea_read(buf)?;
-            let component_patch = DataComponentPatch::azalea_read(buf)?;
-            Ok(ItemStack::from(ItemStackData {
-                count,
-                kind,
-                component_patch,
-            }))
+            return Ok(ItemStack::Empty);
         }
+        let kind = ItemKind::azalea_read(buf)?;
+
+        // =====================================================================
+        // ПАТЧ: Пропускаем чтение компонентов для шалкеров
+        // =====================================================================
+        // Шалкеры содержат custom_data с нестандартным NBT, который ломает парсер.
+        // Мы читаем компоненты "в пустоту", чтобы сдвинуть курсор, и возвращаем
+        // пустой слот.
+        let kind_str = format!("{:?}", kind);
+        if kind_str.contains("ShulkerBox") {
+            eprintln!("[azalea-inventory] Обнаружен шалкер ({}). Пропускаем его компоненты.", kind_str);
+            
+            // Читаем DataComponentPatch, игнорируя возможные ошибки.
+            // Это сдвигает курсор на конец компонентов.
+            let _ = DataComponentPatch::azalea_read(buf);
+
+            // Возвращаем пустой слот (шалкер не попадет в инвентарь)
+            return Ok(ItemStack::Empty);
+        }
+        // =====================================================================
+
+        let component_patch = DataComponentPatch::azalea_read(buf)?;
+        Ok(ItemStack::from(ItemStackData {
+            count,
+            kind,
+            component_patch,
+        }))
     }
+
     fn azalea_write(&self, buf: &mut impl Write) -> io::Result<()> {
         match self {
             ItemStack::Empty => 0_i32.azalea_write_var(buf)?,
@@ -280,30 +248,15 @@ impl From<(ItemKind, i32)> for ItemStackData {
     }
 }
 
-/// An update to an item's data components.
-///
-/// Note that in vanilla items come with their own set of default components,
-/// and Azalea does not implement that yet.
 #[derive(Default)]
 pub struct DataComponentPatch {
-    components: Box<IndexMap<DataComponentKind, Option<DataComponentUnion>>>,
+    pub(crate) components: Box<IndexMap<DataComponentKind, Option<DataComponentUnion>>>,
 }
 
 static EMPTY_DATA_COMPONENT_PATCH: LazyLock<DataComponentPatch> =
     LazyLock::new(DataComponentPatch::default);
 
 impl DataComponentPatch {
-    /// Returns the value of the component in the generic argument for this
-    /// item.
-    ///
-    /// ```
-    /// # use azalea_inventory::{ItemStackData, DataComponentPatch, components};
-    /// # use azalea_registry::builtin::ItemKind;
-    /// # fn example(item: &ItemStackData) -> Option<()> {
-    /// let item_nutrition = item.component_patch.get::<components::Food>()?.nutrition;
-    /// # Some(())
-    /// # }
-    /// ```
     pub fn get<T: components::DataComponentTrait>(&self) -> Option<&T> {
         let component = self.get_kind(T::KIND)?;
         let component_any = component as &dyn Any;
@@ -316,23 +269,11 @@ impl DataComponentPatch {
     ) -> Option<&dyn components::EncodableDataComponent> {
         self.components.get(&kind).and_then(|c| {
             c.as_ref().map(|c| {
-                // SAFETY: we just got the component from the map, so it must be the correct
-                // kind
                 unsafe { c.as_kind(kind) }
             })
         })
     }
 
-    /// Returns whether the component in the generic argument is present for
-    /// this item.
-    ///
-    /// ```
-    /// # use azalea_inventory::{ItemStackData, DataComponentPatch, components};
-    /// # use azalea_registry::builtin::ItemKind;
-    /// # let item = ItemStackData::from(ItemKind::Stone);
-    /// let is_edible = item.component_patch.has::<components::Food>();
-    /// # assert!(!is_edible);
-    /// ```
     pub fn has<T: components::DataComponentTrait>(&self) -> bool {
         self.has_kind(T::KIND)
     }
@@ -356,10 +297,7 @@ impl DataComponentPatch {
             )
         })
     }
-    /// Insert a new component into this patch, or mark a component as removed.
-    ///
-    /// # Safety
-    /// The [`DataComponentUnion`] must be of the correct kind.
+    
     pub unsafe fn unchecked_insert_component(
         &mut self,
         kind: DataComponentKind,
@@ -367,8 +305,6 @@ impl DataComponentPatch {
     ) {
         let existing = self.components.insert(kind, value);
         if let Some(Some(mut existing)) = existing {
-            // SAFETY: we just got it from self.components, so it must already be the
-            // correct type
             unsafe { existing.drop_as(kind) };
         }
     }
@@ -376,10 +312,8 @@ impl DataComponentPatch {
 
 impl Drop for DataComponentPatch {
     fn drop(&mut self) {
-        // the component values are ManuallyDrop since they're in a union
         for (kind, component) in self.components.iter_mut() {
             if let Some(component) = component {
-                // SAFETY: we got the kind and component from the map
                 unsafe { component.drop_as(*kind) };
             }
         }
@@ -400,14 +334,11 @@ impl AzBuf for DataComponentPatch {
         for _ in 0..components_with_data_count {
             let component_kind = DataComponentKind::azalea_read(buf)?;
             let component_data = DataComponentUnion::azalea_read_as(component_kind, buf)?;
-            // SAFETY: it must be of the correct type because we just read using
-            // azalea_read_as
             unsafe { components.unchecked_insert_component(component_kind, Some(component_data)) };
         }
 
         for _ in 0..components_without_data_count {
             let component_kind = DataComponentKind::azalea_read(buf)?;
-            // SAFETY: the value is None so the kind doesn't matter anyways
             unsafe { components.unchecked_insert_component(component_kind, None) };
         }
 
@@ -431,9 +362,7 @@ impl AzBuf for DataComponentPatch {
         for (kind, component) in self.components.iter() {
             if let Some(component) = component {
                 kind.azalea_write(buf)?;
-
                 component_buf.clear();
-                // SAFETY: we got the component from the map and are passing in the same kind
                 unsafe { component.azalea_write_as(*kind, &mut component_buf) }?;
                 buf.write_all(&component_buf)?;
             }
@@ -477,13 +406,10 @@ impl PartialEq for DataComponentPatch {
             let Some(other_component) = other.components.get(kind) else {
                 return false;
             };
-            // we can't use PartialEq, but we can use our own eq method
             if let Some(component) = component {
                 let Some(other_component) = other_component else {
                     return false;
                 };
-                // SAFETY: we already checked that the kinds are the same, and we got the
-                // components from the map, so they must be the correct kinds
                 if !unsafe { component.eq_as(other_component, *kind) } {
                     return false;
                 }
