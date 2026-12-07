@@ -178,24 +178,47 @@ impl AzBuf for ItemStack {
         }
         let kind = ItemKind::azalea_read(buf)?;
 
-        // =====================================================================
-        // ПАТЧ: Пропускаем чтение компонентов для шалкеров
-        // =====================================================================
-        // Шалкеры содержат custom_data с нестандартным NBT, который ломает парсер.
-        // Мы читаем компоненты "в пустоту", чтобы сдвинуть курсор, и возвращаем
-        // пустой слот.
         let kind_str = format!("{:?}", kind);
         if kind_str.contains("ShulkerBox") {
-            eprintln!("[azalea-inventory] Обнаружен шалкер ({}). Пропускаем его компоненты.", kind_str);
+            eprintln!("[azalea-inventory] Обнаружен шалкер ({}). Пропускаем его эвристически, ищем следующий предмет.", kind_str);
             
-            // Читаем DataComponentPatch, игнорируя возможные ошибки.
-            // Это сдвигает курсор на конец компонентов.
-            let _ = DataComponentPatch::azalea_read(buf);
-
-            // Возвращаем пустой слот (шалкер не попадет в инвентарь)
+            // Эвристика: ищем следующий ItemStack.
+            // В нормальном пакете предметы идут подряд.
+            // Ищем байт, который выглядит как count (1..=64),
+            // за которым идёт байт, который выглядит как ItemKind (varint > 0).
+            let start_pos = buf.position();
+            let data = buf.get_ref();
+            
+            // Сканируем буфер вперёд
+            let mut current = start_pos as usize;
+            while current < data.len() {
+                // Пробуем прочитать varint (count) из текущей позиции
+                if let Ok(_) = data[current] {
+                    // Простой хак: если байт от 1 до 64, возможно это count
+                    // (но count в протоколе — это varint, поэтому
+                    //  для чисел >127 он занимает >1 байта).
+                    // Мы предполагаем, что count маленький (1-64).
+                    if data[current] >= 1 && data[current] <= 64 {
+                        // Проверяем следующий байт как начало ItemKind (varint)
+                        // ItemKind::Air = 0, значит следующий байт не должен быть 0,
+                        // если это реальный предмет.
+                        if current + 1 < data.len() && data[current + 1] > 0 {
+                            // Похоже на следующий предмет!
+                            buf.set_position(current as u64);
+                            eprintln!("[azalea-inventory] Эвристика: найден следующий предмет на позиции {}", current);
+                            return Ok(ItemStack::Empty);
+                        }
+                    }
+                }
+                current += 1;
+            }
+            
+            // Если не нашли — сжигаем до конца буфера
+            let len = buf.get_ref().len() as u64;
+            buf.set_position(len);
+            eprintln!("[azalea-inventory] Эвристика: следующий предмет не найден, сжигаем до конца пакета.");
             return Ok(ItemStack::Empty);
         }
-        // =====================================================================
 
         let component_patch = DataComponentPatch::azalea_read(buf)?;
         Ok(ItemStack::from(ItemStackData {
@@ -297,7 +320,7 @@ impl DataComponentPatch {
             )
         })
     }
-    
+
     pub unsafe fn unchecked_insert_component(
         &mut self,
         kind: DataComponentKind,
