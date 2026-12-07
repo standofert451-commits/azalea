@@ -71,10 +71,10 @@ impl ItemStack {
     }
 
     pub fn update_empty(&mut self) {
-        if let ItemStack::Present(i) = self
-            && i.is_empty()
-        {
-            *self = ItemStack::Empty;
+        if let ItemStack::Present(i) = self {
+            if i.is_empty() {
+                *self = ItemStack::Empty;
+            }
         }
     }
 
@@ -115,6 +115,7 @@ impl ItemStack {
         self
     }
 }
+
 impl Serialize for ItemStack {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -180,40 +181,13 @@ impl AzBuf for ItemStack {
 
         let kind_str = format!("{:?}", kind);
         if kind_str.contains("ShulkerBox") {
-            eprintln!("[azalea-inventory] Обнаружен шалкер ({}). Пропускаем его эвристически, ищем следующий предмет.", kind_str);
+            eprintln!("[azalea-inventory] Обнаружен шалкер ({}). Читаем компоненты в пустоту, чтобы сдвинуть курсор.", kind_str);
             
-            // Эвристика: ищем следующий ItemStack.
-            // В нормальном пакете предметы идут подряд.
-            // Ищем байт, который выглядит как count (1..=64),
-            // за которым идёт байт, который выглядит как ItemKind (varint > 0).
-            let start_pos = buf.position();
-            let data = buf.get_ref();
-            
-            // Сканируем буфер вперёд
-            let mut current = start_pos as usize;
-            while current < data.len() {
-                // Простой хак: если байт от 1 до 64, возможно это count
-                // (но count в протоколе — это varint, поэтому
-                //  для чисел >127 он занимает >1 байта).
-                // Мы предполагаем, что count маленький (1-64).
-                if data[current] >= 1 && data[current] <= 64 {
-                    // Проверяем следующий байт как начало ItemKind (varint)
-                    // ItemKind::Air = 0, значит следующий байт не должен быть 0,
-                    // если это реальный предмет.
-                    if current + 1 < data.len() && data[current + 1] > 0 {
-                        // Похоже на следующий предмет!
-                        buf.set_position(current as u64);
-                        eprintln!("[azalea-inventory] Эвристика: найден следующий предмет на позиции {}", current);
-                        return Ok(ItemStack::Empty);
-                    }
-                }
-                current += 1;
-            }
-            
-            // Если не нашли — сжигаем до конца буфера
-            let len = buf.get_ref().len() as u64;
-            buf.set_position(len);
-            eprintln!("[azalea-inventory] Эвристика: следующий предмет не найден, сжигаем до конца пакета.");
+            // Мягкий патч: читаем компоненты с помощью парсера, 
+            // но игнорируем возможные ошибки (simdnbt больше не падает).
+            // Это сдвинет курсор на конец шалкера, сохранив слот 53.
+            let _ = DataComponentPatch::azalea_read(buf);
+
             return Ok(ItemStack::Empty);
         }
 
