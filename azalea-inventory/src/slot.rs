@@ -192,22 +192,19 @@ impl AzBuf for ItemStack {
             // Сканируем буфер вперёд
             let mut current = start_pos as usize;
             while current < data.len() {
-                // Пробуем прочитать varint (count) из текущей позиции
-                if let Ok(_) = data[current] {
-                    // Простой хак: если байт от 1 до 64, возможно это count
-                    // (но count в протоколе — это varint, поэтому
-                    //  для чисел >127 он занимает >1 байта).
-                    // Мы предполагаем, что count маленький (1-64).
-                    if data[current] >= 1 && data[current] <= 64 {
-                        // Проверяем следующий байт как начало ItemKind (varint)
-                        // ItemKind::Air = 0, значит следующий байт не должен быть 0,
-                        // если это реальный предмет.
-                        if current + 1 < data.len() && data[current + 1] > 0 {
-                            // Похоже на следующий предмет!
-                            buf.set_position(current as u64);
-                            eprintln!("[azalea-inventory] Эвристика: найден следующий предмет на позиции {}", current);
-                            return Ok(ItemStack::Empty);
-                        }
+                // Простой хак: если байт от 1 до 64, возможно это count
+                // (но count в протоколе — это varint, поэтому
+                //  для чисел >127 он занимает >1 байта).
+                // Мы предполагаем, что count маленький (1-64).
+                if data[current] >= 1 && data[current] <= 64 {
+                    // Проверяем следующий байт как начало ItemKind (varint)
+                    // ItemKind::Air = 0, значит следующий байт не должен быть 0,
+                    // если это реальный предмет.
+                    if current + 1 < data.len() && data[current + 1] > 0 {
+                        // Похоже на следующий предмет!
+                        buf.set_position(current as u64);
+                        eprintln!("[azalea-inventory] Эвристика: найден следующий предмет на позиции {}", current);
+                        return Ok(ItemStack::Empty);
                     }
                 }
                 current += 1;
